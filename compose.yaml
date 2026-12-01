@@ -1,0 +1,18 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sierra-day1-api:1.0
+    expose:
+      - "8000"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: sierra-day1-frontend:1.0
+    ports:
+      - "8001:80"
+    depends_on:
+      - api
