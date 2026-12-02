@@ -81,7 +81,9 @@ def _parse_rows(csv_bytes: bytes) -> list[dict[str, str]]:
 
 
 def validate_csv(csv_bytes: bytes) -> None:
-    _parse_rows(csv_bytes)
+    rows = _parse_rows(csv_bytes)
+    for row_number, row in enumerate(rows, start=2):
+        _silver_record(row, row_number, "validation")
 
 
 def _to_boolean(value: str, column: str) -> bool:
