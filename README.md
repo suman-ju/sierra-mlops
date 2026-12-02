@@ -36,7 +36,11 @@ The CSV must include `Date`, `Product_ID`, `Base_Sales`, `Marketing_Campaign`,
 `Marketing_Effect`, `Seasonal_Trend`, `Seasonal_Effect`, `Price`, `Discount`,
 `Competitor_Price`, `Stock_Availability`, `Public_Holiday`, and `Demand`.
 Numeric fields and `Public_Holiday` (`true` or `false`) are validated before
-the file is written to Blob Storage.
+the file is written to Blob Storage. Bronze preserves the parsed source values.
+Silver trims text, standardizes the date and numeric/boolean types, drops rows
+with missing required values, and removes duplicate records across the required
+columns. Uploads with no complete rows are rejected. Gold aggregates the
+cleaned, deduplicated Silver records by product.
 
 Read ingested data with `GET /bronze`, `GET /silver`, or `GET /gold`. All
 endpoints require an `X-Role` header with `gold`, `silver`, or `bronze`.

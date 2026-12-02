@@ -116,6 +116,64 @@ class CsvIngestionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Public_Holiday"):
             validate_csv(invalid_csv)
 
+    def test_silver_drops_incomplete_and_duplicate_rows(self):
+        incomplete_row = (
+            b"2023-01-03,P001,,Email,0.5,Winter,0.8,70.0,0.05,62.0,"
+            b"300,True,30000\n"
+        )
+        duplicate_row = (
+            b"2023-01-01,P001,65,Social Media,1.5,Spring,1.0,73.5,0.07,64.2,"
+            b"491,False,60570\n"
+        )
+        csv_with_incomplete_and_duplicate = (
+            CSV_CONTENT.splitlines(keepends=True)[0]
+            + duplicate_row
+            + duplicate_row
+            + incomplete_row
+        )
+
+        class FakeContainer:
+            def __init__(self):
+                self.items = []
+
+            def upsert_item(self, item):
+                self.items.append(item)
+
+        containers = {
+            "bronze": FakeContainer(),
+            "silver": FakeContainer(),
+            "gold": FakeContainer(),
+        }
+        with (
+            patch(
+                "medallion_ingestion.download_blob",
+                return_value=csv_with_incomplete_and_duplicate,
+            ),
+            patch("medallion_ingestion.get_cosmos_database", return_value=Mock()),
+            patch(
+                "medallion_ingestion._get_layer_container",
+                side_effect=lambda _database, layer: containers[layer],
+            ),
+        ):
+            counts = ingest_blob("uploads/cleaning.csv")
+
+        self.assertEqual(
+            counts,
+            {"bronze_records": 3, "silver_records": 1, "gold_records": 1},
+        )
+        self.assertEqual(len(containers["bronze"].items), 3)
+        self.assertEqual(len(containers["silver"].items), 1)
+        self.assertEqual(containers["gold"].items[0]["observations"], 1)
+
+    def test_validation_rejects_csv_with_no_complete_rows(self):
+        incomplete_csv = CSV_CONTENT.splitlines(keepends=True)[0] + (
+            b"2023-01-03,P001,,Email,0.5,Winter,0.8,70.0,0.05,62.0,"
+            b"300,True,30000\n"
+        )
+
+        with self.assertRaisesRegex(ValueError, "no complete rows"):
+            validate_csv(incomplete_csv)
+
     def test_ingest_writes_bronze_silver_and_aggregated_gold(self):
         class FakeContainer:
             def __init__(self):

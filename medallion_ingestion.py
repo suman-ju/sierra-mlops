@@ -3,7 +3,7 @@ import hashlib
 import io
 import os
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from azure.cosmos import CosmosClient, PartitionKey
@@ -70,11 +70,9 @@ def _parse_rows(csv_bytes: bytes) -> list[dict[str, str]]:
 
     rows = []
     for row_number, row in enumerate(reader, start=2):
-        if None in row or any(value is None for value in row.values()):
+        if None in row:
             raise ValueError(f"CSV row {row_number} has an inconsistent number of columns.")
-        if any(not row[column].strip() for column in REQUIRED_COLUMNS):
-            raise ValueError(f"CSV row {row_number} has an empty required value.")
-        rows.append(row)
+        rows.append({column: value or "" for column, value in row.items()})
     if not rows:
         raise ValueError("CSV contains no data rows.")
     return rows
@@ -82,8 +80,7 @@ def _parse_rows(csv_bytes: bytes) -> list[dict[str, str]]:
 
 def validate_csv(csv_bytes: bytes) -> None:
     rows = _parse_rows(csv_bytes)
-    for row_number, row in enumerate(rows, start=2):
-        _silver_record(row, row_number, "validation")
+    _clean_silver_records(rows, "validation", datetime.now(timezone.utc).isoformat())
 
 
 def _to_boolean(value: str, column: str) -> bool:
@@ -98,28 +95,62 @@ def _record_id(blob_name: str, row_number: int) -> str:
     return f"{source_id}-{row_number}"
 
 
-def _silver_record(row: dict[str, str], row_number: int, blob_name: str) -> dict[str, Any]:
+def _silver_record(
+    row: dict[str, str],
+    row_number: int,
+    blob_name: str,
+    ingested_at: str,
+) -> dict[str, Any] | None:
+    normalized_row = {column: value.strip() for column, value in row.items()}
+    if any(not normalized_row[column] for column in REQUIRED_COLUMNS):
+        return None
+
     try:
-        record: dict[str, Any] = dict(row)
+        record: dict[str, Any] = dict(normalized_row)
         record.update(
             {
                 "id": _record_id(blob_name, row_number),
-                "Base_Sales": int(row["Base_Sales"]),
-                "Marketing_Effect": float(row["Marketing_Effect"]),
-                "Seasonal_Effect": float(row["Seasonal_Effect"]),
-                "Price": float(row["Price"]),
-                "Discount": float(row["Discount"]),
-                "Competitor_Price": float(row["Competitor_Price"]),
-                "Stock_Availability": int(row["Stock_Availability"]),
-                "Public_Holiday": _to_boolean(row["Public_Holiday"], "Public_Holiday"),
-                "Demand": int(row["Demand"]),
+                "Date": date.fromisoformat(normalized_row["Date"]).isoformat(),
+                "Base_Sales": int(normalized_row["Base_Sales"]),
+                "Marketing_Effect": float(normalized_row["Marketing_Effect"]),
+                "Seasonal_Effect": float(normalized_row["Seasonal_Effect"]),
+                "Price": float(normalized_row["Price"]),
+                "Discount": float(normalized_row["Discount"]),
+                "Competitor_Price": float(normalized_row["Competitor_Price"]),
+                "Stock_Availability": int(normalized_row["Stock_Availability"]),
+                "Public_Holiday": _to_boolean(
+                    normalized_row["Public_Holiday"], "Public_Holiday"
+                ),
+                "Demand": int(normalized_row["Demand"]),
                 "_source_blob": blob_name,
-                "_ingested_at": datetime.now(timezone.utc).isoformat(),
+                "_ingested_at": ingested_at,
             }
         )
         return record
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"Invalid value in CSV row {row_number}: {error}") from error
+
+
+def _clean_silver_records(
+    rows: list[dict[str, str]],
+    blob_name: str,
+    ingested_at: str,
+) -> list[dict[str, Any]]:
+    records = []
+    seen_rows = set()
+    for row_number, row in enumerate(rows, start=2):
+        record = _silver_record(row, row_number, blob_name, ingested_at)
+        if record is None:
+            continue
+        signature = tuple(record[column] for column in sorted(REQUIRED_COLUMNS))
+        if signature in seen_rows:
+            continue
+        seen_rows.add(signature)
+        records.append(record)
+
+    if not records:
+        raise ValueError("CSV has no complete rows to process after cleaning.")
+    return records
 
 
 def _gold_records(records: list[dict[str, Any]], blob_name: str) -> list[dict[str, Any]]:
@@ -152,7 +183,6 @@ def ingest_blob(blob_name: str) -> dict[str, int]:
     rows = _parse_rows(download_blob(blob_name))
     ingested_at = datetime.now(timezone.utc).isoformat()
     bronze_records = []
-    silver_records = []
     for row_number, row in enumerate(rows, start=2):
         bronze_record = dict(row)
         bronze_record.update(
@@ -163,7 +193,7 @@ def ingest_blob(blob_name: str) -> dict[str, int]:
             }
         )
         bronze_records.append(bronze_record)
-        silver_records.append(_silver_record(row, row_number, blob_name))
+    silver_records = _clean_silver_records(rows, blob_name, ingested_at)
     gold_records = _gold_records(silver_records, blob_name)
 
     database = get_cosmos_database()
